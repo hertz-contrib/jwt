@@ -224,6 +224,12 @@ var (
 	// ErrWrongFormatOfExp field must be float64 format
 	ErrWrongFormatOfExp = errors.New("exp must be float64 format")
 
+	// ErrMissingOrigIatField missing orig_iat field in token
+	ErrMissingOrigIatField = errors.New("missing orig_iat field")
+
+	// ErrWrongFormatOfOrigIat field must be numeric format
+	ErrWrongFormatOfOrigIat = errors.New("orig_iat must be numeric format")
+
 	// ErrInvalidAuthHeader indicates auth header is invalid, could for example have the wrong Realm name
 	ErrInvalidAuthHeader = errors.New("auth header is invalid")
 
@@ -667,7 +673,24 @@ func (mw *HertzJWTMiddleware) CheckIfTokenExpire(ctx context.Context, c *app.Req
 
 	claims := token.Claims.(jwt.MapClaims)
 
-	origIat := int64(claims["orig_iat"].(float64))
+	// A validly signed token may lack orig_iat (minted by an older middleware
+	// version or another service sharing the key), so check existence and type
+	// before asserting to avoid panicking in the refresh path.
+	var origIat int64
+	switch v := claims["orig_iat"].(type) {
+	case nil:
+		return nil, ErrMissingOrigIatField
+	case float64:
+		origIat = int64(v)
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return nil, ErrWrongFormatOfOrigIat
+		}
+		origIat = n
+	default:
+		return nil, ErrWrongFormatOfOrigIat
+	}
 
 	if origIat < mw.TimeFunc().Add(-mw.MaxRefresh).Unix() {
 		return nil, ErrExpiredToken
