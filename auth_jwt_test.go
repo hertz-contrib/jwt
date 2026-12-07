@@ -625,6 +625,84 @@ func TestExpiredTokenOnRefreshHandler(t *testing.T) {
 	assert.DeepEqual(t, http.StatusUnauthorized, w.Code)
 }
 
+func TestRefreshHandlerMissingOrigIat(t *testing.T) {
+	// the middleware to test
+	authMiddleware, _ := New(&HertzJWTMiddleware{
+		Realm:         "test zone",
+		Key:           key,
+		Timeout:       time.Hour,
+		MaxRefresh:    time.Hour * 24,
+		Authenticator: defaultAuthenticator,
+	})
+
+	handler := hertzHandler(authMiddleware)
+
+	// A validly signed token without the orig_iat claim must not panic;
+	// the refresh handler should return a normal authentication error.
+	token := jwt.New(jwt.GetSigningMethod("HS256"))
+	claims := token.Claims.(jwt.MapClaims)
+	claims["identity"] = "admin"
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	tokenString, _ := token.SignedString(key)
+
+	w := ut.PerformRequest(handler, http.MethodGet, "/auth/refresh_token", nil, ut.Header{Key: "Authorization", Value: "Bearer " + tokenString})
+	resp := w.Result()
+	assert.DeepEqual(t, http.StatusUnauthorized, w.Code)
+	assert.DeepEqual(t, ErrMissingOrigIatField.Error(), gjson.Get(string(resp.BodyBytes()), "message").String())
+}
+
+func TestRefreshHandlerInvalidOrigIatType(t *testing.T) {
+	// the middleware to test
+	authMiddleware, _ := New(&HertzJWTMiddleware{
+		Realm:         "test zone",
+		Key:           key,
+		Timeout:       time.Hour,
+		MaxRefresh:    time.Hour * 24,
+		Authenticator: defaultAuthenticator,
+	})
+
+	handler := hertzHandler(authMiddleware)
+
+	// A non-numeric orig_iat claim must not panic either.
+	token := jwt.New(jwt.GetSigningMethod("HS256"))
+	claims := token.Claims.(jwt.MapClaims)
+	claims["identity"] = "admin"
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	claims["orig_iat"] = "not-a-number"
+	tokenString, _ := token.SignedString(key)
+
+	w := ut.PerformRequest(handler, http.MethodGet, "/auth/refresh_token", nil, ut.Header{Key: "Authorization", Value: "Bearer " + tokenString})
+	resp := w.Result()
+	assert.DeepEqual(t, http.StatusUnauthorized, w.Code)
+	assert.DeepEqual(t, ErrWrongFormatOfOrigIat.Error(), gjson.Get(string(resp.BodyBytes()), "message").String())
+}
+
+func TestRefreshHandlerWithJSONNumberOrigIat(t *testing.T) {
+	// the middleware to test
+	authMiddleware, _ := New(&HertzJWTMiddleware{
+		Realm:         "test zone",
+		Key:           key,
+		Timeout:       time.Hour,
+		MaxRefresh:    time.Hour * 24,
+		Authenticator: defaultAuthenticator,
+		ParseOptions:  []jwt.ParserOption{jwt.WithJSONNumber()},
+	})
+
+	handler := hertzHandler(authMiddleware)
+
+	// Numeric claims decode as json.Number when WithJSONNumber is set;
+	// refresh must handle that instead of panicking on the float64 assertion.
+	token := jwt.New(jwt.GetSigningMethod("HS256"))
+	claims := token.Claims.(jwt.MapClaims)
+	claims["identity"] = "admin"
+	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	claims["orig_iat"] = time.Now().Unix()
+	tokenString, _ := token.SignedString(key)
+
+	w := ut.PerformRequest(handler, http.MethodGet, "/auth/refresh_token", nil, ut.Header{Key: "Authorization", Value: "Bearer " + tokenString})
+	assert.DeepEqual(t, http.StatusOK, w.Code)
+}
+
 func TestAuthorizator(t *testing.T) {
 	// the middleware to test
 	authMiddleware, _ := New(&HertzJWTMiddleware{
